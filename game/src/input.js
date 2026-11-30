@@ -1,8 +1,10 @@
-// Keyboard and mouse input for Ember Clash.
-// Player 1: A/D move, W jump, S block, F jab, G kick, H special.
-// Player 2: Arrow keys move/jump/block, Comma jab, Period kick, Slash special.
-// Mouse: clicks on the Start / Rematch buttons, and clicking a fighter's side
-// of the arena during a fight throws that fighter's jab.
+// Keyboard and mouse input for Ember Clash II.
+// Player 1: A/D move, W jump, S block, F jab, G kick, J sweep, K uppercut,
+//   H special. Kick while airborne is a dive kick.
+// Player 2: Arrow keys move/jump/block, Comma jab, Period kick, N sweep,
+//   M uppercut, Slash special.
+// Mouse: clicks on the buttons and select-screen cards, and clicking a
+// fighter's side of the arena during a fight throws that fighter's jab.
 
 const P1_KEYS = {
   left: 'KeyA',
@@ -11,6 +13,8 @@ const P1_KEYS = {
   block: 'KeyS',
   jab: 'KeyF',
   kick: 'KeyG',
+  sweep: 'KeyJ',
+  uppercut: 'KeyK',
   special: 'KeyH',
 };
 
@@ -21,6 +25,8 @@ const P2_KEYS = {
   block: 'ArrowDown',
   jab: 'Comma',
   kick: 'Period',
+  sweep: 'KeyN',
+  uppercut: 'KeyM',
   special: 'Slash',
 };
 
@@ -53,6 +59,8 @@ function readPlayerInput(keys) {
     block: isKeyHeld(keys.block),
     jab: wasKeyPressed(keys.jab),
     kick: wasKeyPressed(keys.kick),
+    sweep: wasKeyPressed(keys.sweep),
+    uppercut: wasKeyPressed(keys.uppercut),
     special: wasKeyPressed(keys.special),
   };
 }

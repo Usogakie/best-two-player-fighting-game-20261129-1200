@@ -1,6 +1,6 @@
-// Synthesised sound for Ember Clash: plain Web Audio oscillators, no audio
-// files. The audio context is created lazily on the first user gesture, so a
-// headless screenshot load never throws. Music is a quiet pentatonic loop.
+// Synthesised sound for Ember Clash II: plain Web Audio oscillators, no
+// audio files. The audio context is created lazily on the first user gesture,
+// so a headless screenshot load never throws. Music is a quiet pentatonic loop.
 
 const AudioSynth = (function buildAudioSynth() {
   let ctx = null;
@@ -105,6 +105,34 @@ const AudioSynth = (function buildAudioSynth() {
     setTimeout(() => tone(784, 0.22, 'square', 0.14), 110);
   }
 
+  // Parry: a bright metallic ping. Clash: a clang. Surge: a rising sweep.
+  function playParry() {
+    tone(1240, 0.12, 'square', 0.12, 1800);
+    tone(1860, 0.18, 'sine', 0.08, 2400);
+  }
+
+  function playClash() {
+    tone(660, 0.1, 'square', 0.16, 220);
+    noiseBurst(0.14, 0.22, 3600);
+  }
+
+  function playSurge() {
+    tone(160, 0.4, 'sawtooth', 0.12, 1400);
+    tone(880, 0.3, 'triangle', 0.08, 1760);
+  }
+
+  function playDizzy() {
+    tone(440, 0.5, 'sine', 0.1, 110);
+    tone(330, 0.5, 'sine', 0.07, 82);
+  }
+
+  // Little rising arpeggio when a feat unlocks.
+  function playFeat() {
+    tone(523, 0.09, 'triangle', 0.1);
+    setTimeout(() => tone(659, 0.09, 'triangle', 0.1), 90);
+    setTimeout(() => tone(784, 0.16, 'triangle', 0.12), 180);
+  }
+
   // Dusk-temple pentatonic loop: A minor pentatonic, one soft note per beat.
   const MUSIC_NOTES = [220, 261.63, 293.66, 329.63, 392, 440, 392, 329.63];
   function startMusic() {
@@ -133,6 +161,11 @@ const AudioSynth = (function buildAudioSynth() {
     playSpecial,
     playKo,
     playRoundStart,
+    playParry,
+    playClash,
+    playSurge,
+    playDizzy,
+    playFeat,
     startMusic,
     toggleMute,
   };

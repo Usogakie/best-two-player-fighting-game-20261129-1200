@@ -1,4 +1,4 @@
-// Seeded random numbers for Ember Clash.
+// Seeded random numbers for Ember Clash II.
 // Gameplay uses Math.random; the screenshot poses in main.js use only this
 // seeded generator, so ?shot=... renders are stable for a given seed.
 

@@ -1,7 +1,8 @@
-// Ember Clash — main loop and game state.
-// States: title, countdown, fight, roundEnd, matchEnd.
-// Screenshot modes (?shot=start|play|end&seed=N) freeze a deterministic pose
-// built only from the seeded RNG, so renders are stable per seed.
+// Ember Clash II — main loop and game state.
+// States: title, select, countdown, fight, roundEnd, matchEnd.
+// Screenshot modes (?shot=start|select|play|end&seed=N) freeze a
+// deterministic pose built only from the seeded RNG, so renders are stable
+// per seed.
 
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
@@ -23,16 +24,43 @@ const game = {
   shake: 0,
   frame: 0,
   groundY: GROUND_Y,
+  stage: 'shrine',
+  mode: 'cpu',
+  difficulty: 'normal',
+  ai: null,
+  featState: createFeatState(),
+  events: [],
+  firstBloodDone: false,
+  select: { p1: 'kira', p2: 'oka', stage: 'bridge', mode: 'cpu', difficulty: 'normal' },
+  selRects: {},
   startButton: { x: 490, y: 500, w: 300, h: 64 },
+  selectButton: { x: 490, y: 620, w: 300, h: 56 },
   rematchButton: { x: 490, y: 470, w: 300, h: 64 },
+  selectHover: false,
   shotMode: null,
   seed: 1,
 };
 
+function cycleFighter(current, dir) {
+  const i = FIGHTER_ORDER.indexOf(current);
+  return FIGHTER_ORDER[(i + dir + FIGHTER_ORDER.length) % FIGHTER_ORDER.length];
+}
+
+function cycleStage(current, dir) {
+  const ids = STAGE_DEFS.map((s) => s.id);
+  const i = ids.indexOf(current);
+  return ids[(i + dir + ids.length) % ids.length];
+}
+
+function cycleDifficulty(current, dir) {
+  const i = AI_DIFFICULTY_ORDER.indexOf(current);
+  return AI_DIFFICULTY_ORDER[(i + dir + AI_DIFFICULTY_ORDER.length) % AI_DIFFICULTY_ORDER.length];
+}
+
 function resetFighters() {
   game.fighters = [
-    createFighter(FIGHTER_DEFS.kira, 0, GROUND_Y),
-    createFighter(FIGHTER_DEFS.rann, 1, GROUND_Y),
+    createFighter(FIGHTER_DEFS[game.select.p1], 0, GROUND_Y),
+    createFighter(FIGHTER_DEFS[game.select.p2], 1, GROUND_Y),
   ];
   game.projectiles = [];
   game.particles = [];
@@ -40,6 +68,14 @@ function resetFighters() {
 }
 
 function startMatch() {
+  game.stage = game.select.stage;
+  game.mode = game.select.mode;
+  game.difficulty = game.select.difficulty;
+  game.ai = game.mode === 'cpu' ? createAi(game.difficulty) : null;
+  game.featState = createFeatState();
+  game.events = [];
+  game.firstBloodDone = false;
+  clearPressedQueue();
   resetFighters();
   game.roundNumber = 1;
   game.roundResult = null;
@@ -72,6 +108,8 @@ function endRound(winner) {
     loser.state = 'ko';
     loser.stateFrame = 0;
     loser.ko = true;
+    if (winner.hp >= MAX_HEALTH) featEvent(game.featState, 'perfect', game.frame);
+    if (winner.hp <= 25) featEvent(game.featState, 'comeback', game.frame);
     AudioSynth.playKo();
   }
 }
@@ -79,6 +117,8 @@ function endRound(winner) {
 function endMatch(winner) {
   game.matchWinner = winner;
   game.state = 'matchEnd';
+  const loser = game.fighters.find((f) => f !== winner);
+  featEvent(game.featState, 'matchWin', game.frame, { unbeaten: loser.roundsWon === 0 });
 }
 
 // Deterministic screenshot poses, built only from the seeded RNG.
@@ -97,50 +137,71 @@ function applyShotMode() {
     game.frame = 40;
     return;
   }
+  if (shot === 'select') {
+    game.select = { p1: 'sable', p2: 'oka', stage: 'garden', mode: 'cpu', difficulty: 'normal' };
+    game.state = 'select';
+    game.frame = 40;
+    return;
+  }
   if (shot === 'play') {
+    game.stage = 'garden';
+    game.mode = 'cpu';
+    game.difficulty = 'normal';
+    game.select = { p1: 'sable', p2: 'oka', stage: 'garden', mode: 'cpu', difficulty: 'normal' };
+    resetFighters();
+    const [a, b] = game.fighters;
     game.state = 'fight';
     game.timerFrames = 47 * 60;
-    p1.x = 520;
-    p2.x = 700;
-    p1.hp = 62;
-    p2.hp = 48;
-    p1.roundsWon = 1;
-    p2.roundsWon = 0;
-    // P1 mid round-kick, P2 blocking, sparks flying between them.
-    p1.state = 'attack';
-    p1.attackKind = 'kick';
-    p1.stateFrame = 10;
-    p2.state = 'block';
-    p2.blocking = true;
-    p2.stateFrame = 6;
+    a.x = 520;
+    b.x = 700;
+    a.hp = 62;
+    b.hp = 48;
+    a.roundsWon = 1;
+    b.roundsWon = 0;
+    a.surge = 82;
+    b.surge = 40;
+    a.combo = 3;
+    a.lastHitFrame = game.frame;
+    // P1 mid uppercut, P2 blocking, sparks flying between them.
+    a.state = 'attack';
+    a.attackKind = 'uppercut';
+    a.stateFrame = 9;
+    b.state = 'block';
+    b.blocking = true;
+    b.stateFrame = 6;
     spawnHitSparks(game.particles, 640, 560, '#ffb347', 18, 1.2, rng);
     for (let i = 0; i < 26; i++) spawnEmberDrift(game.particles, rng);
-    // A storm projectile in flight for range.
+    // A golden Surge projectile in flight for range.
     game.projectiles.push({
       x: 880,
       y: 560,
-      vx: -9.5,
-      owner: p2,
-      def: p2.def,
-      damage: MOVE_DEFS.special.damage,
-      size: MOVE_DEFS.special.projectileSize,
+      vx: -11.5,
+      owner: b,
+      def: b.def,
+      moveKind: 'surge',
+      damage: MOVE_DEFS.surge.damage,
+      size: MOVE_DEFS.surge.projectileSize,
       life: 200,
     });
     game.frame = 90;
     return;
   }
   if (shot === 'end') {
+    game.stage = 'shrine';
+    game.select = { p1: 'kira', p2: 'rann', stage: 'shrine', mode: 'cpu', difficulty: 'normal' };
+    resetFighters();
+    const [a, b] = game.fighters;
     game.state = 'roundEnd';
     game.timerFrames = 31 * 60;
-    p1.hp = 34;
-    p2.hp = 0;
-    p1.roundsWon = 1;
-    p2.roundsWon = 0;
-    p2.state = 'ko';
-    p2.ko = true;
-    p2.stateFrame = 40;
-    p1.state = 'idle';
-    game.roundResult = p1;
+    a.hp = 34;
+    b.hp = 0;
+    a.roundsWon = 1;
+    b.roundsWon = 0;
+    b.state = 'ko';
+    b.ko = true;
+    b.stateFrame = 40;
+    a.state = 'idle';
+    game.roundResult = a;
     game.roundNumber = 1;
     spawnHitSparks(game.particles, 760, 560, '#ffb347', 24, 1.4, rng);
     for (let i = 0; i < 20; i++) spawnEmberDrift(game.particles, rng);
@@ -168,6 +229,50 @@ function hoverButton(rect) {
 
 let mousePos = null;
 
+function stepSelectKeys() {
+  if (wasKeyPressed('KeyA')) game.select.p1 = cycleFighter(game.select.p1, -1);
+  if (wasKeyPressed('KeyD')) game.select.p1 = cycleFighter(game.select.p1, 1);
+  if (wasKeyPressed('ArrowLeft')) game.select.p2 = cycleFighter(game.select.p2, -1);
+  if (wasKeyPressed('ArrowRight')) game.select.p2 = cycleFighter(game.select.p2, 1);
+  if (wasKeyPressed('KeyW')) game.select.stage = cycleStage(game.select.stage, 1);
+  if (wasKeyPressed('KeyS')) game.select.stage = cycleStage(game.select.stage, -1);
+  if (wasKeyPressed('KeyQ')) game.select.mode = game.select.mode === 'cpu' ? 'versus' : 'cpu';
+  if (wasKeyPressed('KeyE')) game.select.difficulty = cycleDifficulty(game.select.difficulty, 1);
+  if (wasKeyPressed('Enter')) startMatch();
+}
+
+function stepSelectClick(click) {
+  const r = game.selRects;
+  if (r.p1Card && pointInRect(click.x, click.y, r.p1Card)) {
+    game.select.p1 = cycleFighter(game.select.p1, 1);
+    return;
+  }
+  if (r.p2Card && pointInRect(click.x, click.y, r.p2Card)) {
+    game.select.p2 = cycleFighter(game.select.p2, 1);
+    return;
+  }
+  if (r.stageChips) {
+    for (let i = 0; i < r.stageChips.length; i++) {
+      if (pointInRect(click.x, click.y, r.stageChips[i])) {
+        game.select.stage = STAGE_DEFS[i].id;
+        return;
+      }
+    }
+  }
+  if (r.modeRect && pointInRect(click.x, click.y, r.modeRect)) {
+    if (game.select.mode === 'cpu') game.select.difficulty = cycleDifficulty(game.select.difficulty, 1);
+    else game.select.mode = 'cpu';
+    return;
+  }
+  if (pointInRect(click.x, click.y, game.selectButton)) startMatch();
+}
+
+function drainEvents() {
+  const evs = game.events.splice(0);
+  for (const e of evs) featEvent(game.featState, e.name, game.frame, e);
+  game.featState.toasts = game.featState.toasts.filter((t) => t.until > game.frame);
+}
+
 function stepGame() {
   game.frame += 1;
 
@@ -180,24 +285,34 @@ function stepGame() {
   if (click) {
     AudioSynth.unlock();
     AudioSynth.startMusic();
-    if (game.state === 'title' && pointInRect(click.x, click.y, game.startButton)) startMatch();
-    else if (game.state === 'matchEnd' && pointInRect(click.x, click.y, game.rematchButton)) startMatch();
-    else if (game.state === 'fight') {
+    if (game.state === 'title' && pointInRect(click.x, click.y, game.startButton)) {
+      game.state = 'select';
+    } else if (game.state === 'select') {
+      stepSelectClick(click);
+    } else if (game.state === 'matchEnd' && pointInRect(click.x, click.y, game.rematchButton)) {
+      startMatch();
+    } else if (game.state === 'fight') {
       // Clicking a side of the arena throws that fighter's jab.
       const target = click.x < 640 ? game.fighters[0] : game.fighters[1];
       if (target.onGround && target.state !== 'attack' && target.state !== 'hit') {
-        startAttack(target, 'jab', game.projectiles, game.particles);
+        startAttack(target, 'jab', game.projectiles, game.particles, game);
       }
     }
   }
-  if (wasKeyPressed('Enter')) {
+  if (game.state === 'title' && wasKeyPressed('Enter')) {
     AudioSynth.unlock();
     AudioSynth.startMusic();
-    if (game.state === 'title' || game.state === 'matchEnd') startMatch();
+    game.state = 'select';
+  } else if (game.state === 'select') {
+    stepSelectKeys();
+  } else if (game.state === 'matchEnd' && wasKeyPressed('Enter')) {
+    AudioSynth.unlock();
+    AudioSynth.startMusic();
+    startMatch();
   }
-  if (wasKeyPressed('KeyM')) {
+  if (wasKeyPressed('KeyU')) {
     const muted = AudioSynth.toggleMute();
-    document.getElementById('mute-note').textContent = muted ? 'Sound: OFF (M)' : 'Sound: ON (M)';
+    document.getElementById('mute-note').textContent = muted ? 'Sound: OFF (U)' : 'Sound: ON (U)';
   }
 
   if (game.state === 'countdown') {
@@ -230,11 +345,14 @@ function stepGame() {
 
   game.timerFrames -= 1;
   const input1 = readPlayerInput(P1_KEYS);
-  const input2 = readPlayerInput(P2_KEYS);
+  const input2 = game.mode === 'cpu'
+    ? aiInput(game.ai, game.fighters[1], game.fighters[0], game, game.projectiles)
+    : readPlayerInput(P2_KEYS);
   stepFighter(game.fighters[0], game.fighters[1], input1, game.projectiles, game.particles, game);
   stepFighter(game.fighters[1], game.fighters[0], input2, game.projectiles, game.particles, game);
   stepProjectiles(game.projectiles, game.fighters, game.particles, game);
   updateParticles(game.particles);
+  drainEvents();
 
   const winner = roundWinner(game.fighters, game.timerFrames);
   if (winner) endRound(winner);
@@ -249,13 +367,17 @@ function renderGame() {
   }
   if (game.state === 'title') {
     drawTitleScreen(ctx, game, game.frame, hoverButton(game.startButton));
+  } else if (game.state === 'select') {
+    game.selectHover = !!hoverButton(game.selectButton);
+    drawSelectScreen(ctx, game, game.frame);
   } else {
-    drawBackground(ctx, game.frame, 0);
+    drawBackground(ctx, game.frame, game.stage);
     drawParticles(ctx, game.particles);
     drawFighter(ctx, game.fighters[0], game.frame);
     drawFighter(ctx, game.fighters[1], game.frame);
     drawProjectiles(ctx, game.projectiles, game.frame);
     drawHud(ctx, game);
+    drawFeatToasts(ctx, game);
     if (game.state === 'countdown') {
       const label = game.countdownTimer > 50 ? 'ROUND ' + game.roundNumber : 'FIGHT!';
       drawCenterBanner(ctx, label, game.fighters[0].def.name + '  vs  ' + game.fighters[1].def.name, '#ffffff');

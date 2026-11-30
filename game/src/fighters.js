@@ -1,7 +1,9 @@
-// Fighter definitions and move data for Ember Clash.
-// Each fighter has a distinct palette, silhouette and special projectile.
-// Moves are data: range, damage, startup/active/recovery frames, hitstun and
-// knockback, so combat.js can treat jab, kick and special uniformly.
+// Fighter and stage definitions plus move data for Ember Clash II.
+// Four fighters, six moves each, three named stages. Moves are data: range,
+// damage, startup/active/recovery frames, hitstun and knockback, so combat.js
+// treats jab, kick, sweep, uppercut, dive kick and special uniformly. Each
+// fighter scales damage and speed through its own definition, so the same
+// move list plays differently in every hand.
 
 const FIGHTER_DEFS = {
   kira: {
@@ -18,6 +20,8 @@ const FIGHTER_DEFS = {
     projectileName: 'Ember Bolt',
     speed: 4.6,
     jumpPower: 15,
+    damageMul: 1.0,
+    blurb: 'Balanced flame swordplay. Quick jab, honest kick.',
   },
   rann: {
     id: 'rann',
@@ -33,8 +37,52 @@ const FIGHTER_DEFS = {
     projectileName: 'Storm Surge',
     speed: 4.3,
     jumpPower: 15,
+    damageMul: 1.05,
+    blurb: 'Heavy storm fists. Slower, but every hit stings.',
+  },
+  sable: {
+    id: 'sable',
+    name: 'SABLE',
+    title: 'Night Thorn',
+    primary: '#9b59d0',
+    secondary: '#e0aaff',
+    dark: '#3d1a5e',
+    skin: '#d9b48f',
+    cloth: '#241533',
+    hair: '#2b103d',
+    projectile: '#c77dff',
+    projectileName: 'Thorn Dart',
+    speed: 5.2,
+    jumpPower: 16,
+    damageMul: 0.9,
+    blurb: 'Fastest feet in the shrine. Darts in, darts out.',
+  },
+  oka: {
+    id: 'oka',
+    name: 'OKA',
+    title: 'Mountain Breaker',
+    primary: '#7ee787',
+    secondary: '#d8f7a0',
+    dark: '#1d4d24',
+    skin: '#c99b6f',
+    cloth: '#3d2b12',
+    hair: '#2b1a0c',
+    projectile: '#a8e063',
+    projectileName: 'Boulder Shot',
+    speed: 3.6,
+    jumpPower: 13,
+    damageMul: 1.25,
+    blurb: 'Slow as a landslide, hits like one too.',
   },
 };
+
+const FIGHTER_ORDER = ['kira', 'rann', 'sable', 'oka'];
+
+const STAGE_DEFS = [
+  { id: 'shrine', name: 'Twilight Shrine', sub: 'Dusk shrine arena' },
+  { id: 'bridge', name: 'Storm Bridge', sub: 'Rain and lightning' },
+  { id: 'garden', name: 'Ember Garden', sub: 'Firefly night garden' },
+];
 
 // Frames are 60fps ticks. Damage is in health points out of 100.
 const MOVE_DEFS = {
@@ -64,6 +112,33 @@ const MOVE_DEFS = {
     knockback: 6.5,
     height: 48,
   },
+  sweep: {
+    kind: 'sweep',
+    label: 'Sweep',
+    range: 96,
+    damage: 7,
+    startup: 9,
+    active: 4,
+    recovery: 17,
+    hitstun: 20,
+    blockstun: 8,
+    knockback: 7.5,
+    height: 30,
+  },
+  uppercut: {
+    kind: 'uppercut',
+    label: 'Uppercut',
+    range: 72,
+    damage: 11,
+    startup: 7,
+    active: 6,
+    recovery: 20,
+    hitstun: 18,
+    blockstun: 10,
+    knockback: 5,
+    height: 92,
+    antiAir: true,
+  },
   special: {
     kind: 'special',
     label: 'Special',
@@ -79,6 +154,22 @@ const MOVE_DEFS = {
     cooldown: 150,
     projectileSpeed: 9.5,
     projectileSize: 16,
+  },
+  surge: {
+    kind: 'surge',
+    label: 'Surge Special',
+    range: 0,
+    damage: 24,
+    startup: 11,
+    active: 2,
+    recovery: 20,
+    hitstun: 24,
+    blockstun: 14,
+    knockback: 10,
+    height: 60,
+    cooldown: 150,
+    projectileSpeed: 11.5,
+    projectileSize: 22,
   },
   airKick: {
     kind: 'airKick',
@@ -98,6 +189,11 @@ const MOVE_DEFS = {
 const ROUND_TIME_SECONDS = 60;
 const MAX_HEALTH = 100;
 const ROUNDS_TO_WIN = 2;
+const SURGE_MAX = 100;
+const PARRY_WINDOW_FRAMES = 10;
+const DIZZY_HITS = 4;
+const DIZZY_WINDOW_FRAMES = 180;
+const DIZZY_FRAMES = 90;
 
 // Create a fresh runtime fighter from a definition and a side (0 = left, 1 = right).
 function createFighter(def, side, groundY) {
@@ -120,9 +216,22 @@ function createFighter(def, side, groundY) {
     attackHasHit: false,
     specialCooldown: 0,
     blocking: false,
+    prevBlock: false,
+    blockPressedFrame: -999,
     onGround: true,
     walkPhase: 0,
     hitFlash: 0,
+    parryFlash: 0,
     ko: false,
+    surge: 0,
+    stunHits: 0,
+    stunWindow: -999,
+    stunLen: 0,
+    combo: 0,
+    lastHitFrame: -999,
+    comboAnnounced: false,
+    parryCount: 0,
+    clashCount: 0,
+    sweepHits: 0,
   };
 }

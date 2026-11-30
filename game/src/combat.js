@@ -1,7 +1,16 @@
-// Combat, rounds and particles for Ember Clash.
+// Combat, rounds and particles for Ember Clash II.
 // Fighters run a small state machine (idle, walk, jump, attack, block, hit,
-// ko). Attacks use the data in MOVE_DEFS; hits apply damage, hitstun,
-// knockback, hitstop and particles. Projectiles are the specials.
+// dizzy, ko). Attacks use the data in MOVE_DEFS; hits apply damage, hitstun,
+// knockback, hitstop and particles. Projectiles are the specials, and a
+// full Surge meter turns the next special into a golden Surge projectile.
+// Three named systems ride on top of the hits:
+//   Parry — blocking within PARRY_WINDOW_FRAMES of an impact takes no damage,
+//     staggers the attacker and feeds the defender's Surge meter.
+//   Clash — two melee attacks whose active frames overlap spark apart and
+//     feed both fighters' Surge meters.
+//   Dizzy — DIZZY_HITS hits inside DIZZY_WINDOW_FRAMES stun the defender.
+// Combat never draws: it pushes plain event names into game.events, and
+// main.js turns them into feats.
 
 const GRAVITY = 0.9;
 const ARENA_LEFT = 70;
@@ -47,6 +56,28 @@ function spawnBlockSparks(particles, x, y) {
   }
 }
 
+function spawnParrySparks(particles, x, y) {
+  for (let i = 0; i < 18; i++) {
+    const angle = (i / 18) * Math.PI * 2;
+    particles.push({
+      x: x + Math.cos(angle) * 26,
+      y: y + Math.sin(angle) * 26,
+      vx: Math.cos(angle) * 3,
+      vy: Math.sin(angle) * 3 - 1,
+      life: 16 + Math.floor(Math.random() * 10),
+      maxLife: 26,
+      size: 3 + Math.random() * 3,
+      color: i % 2 ? '#9fd8ff' : '#ffffff',
+      kind: 'spark',
+    });
+  }
+}
+
+function spawnClashSparks(particles, x, y) {
+  spawnHitSparks(particles, x, y, '#ffd94d', 26, 1.6);
+  spawnHitSparks(particles, x, y, '#ffffff', 10, 1.1);
+}
+
 function spawnEmberDrift(particles, rng) {
   particles.push({
     x: 40 + rng() * 1200,
@@ -78,13 +109,11 @@ function attackHitbox(fighter) {
   const move = MOVE_DEFS[fighter.attackKind];
   if (!move) return null;
   const front = fighter.x + fighter.facing * (FIGHTER_HALF_WIDTH + move.range / 2);
-  const top = fighter.y - fighter.height - 6 + (fighter.def ? 0 : 0);
   return {
     x: front - move.range / 2,
     y: fighter.y - fighter.height + 18,
     w: move.range,
     h: move.height + 30,
-    top,
   };
 }
 
@@ -101,47 +130,176 @@ function fighterBodyBox(fighter) {
   };
 }
 
-function startAttack(fighter, kind, projectiles, particles) {
+function isMeleeKind(kind) {
+  return kind === 'jab' || kind === 'kick' || kind === 'sweep' || kind === 'uppercut' || kind === 'airKick';
+}
+
+function isMoveActive(fighter) {
+  const move = MOVE_DEFS[fighter.attackKind];
+  if (!move || fighter.state !== 'attack') return false;
+  return fighter.stateFrame >= move.startup && fighter.stateFrame < move.startup + move.active;
+}
+
+function startAttack(fighter, kind, projectiles, particles, game) {
   const move = MOVE_DEFS[kind];
   fighter.state = 'attack';
   fighter.stateFrame = 0;
   fighter.attackKind = kind;
   fighter.attackHasHit = false;
-  if (kind === 'special') fighter.specialCooldown = move.cooldown;
+  if (kind === 'special' || kind === 'surge') fighter.specialCooldown = move.cooldown;
+  if (kind === 'surge') {
+    fighter.surge = 0;
+    if (game && game.events) game.events.push({ name: 'surge' });
+    AudioSynth.playSurge();
+  }
   if (kind === 'airKick') fighter.vy = Math.min(fighter.vy, 2);
 }
 
+function gainSurge(fighter, amount) {
+  fighter.surge = Math.max(0, Math.min(SURGE_MAX, fighter.surge + amount));
+}
+
+// Apply one landed hit. Returns 'parry', 'blocked' or 'hit'.
 function applyHit(attacker, defender, move, particles, game) {
-  const blocked = defender.blocking && defender.onGround && defender.state !== 'hit' && defender.state !== 'ko';
-  const damage = blocked ? 1 : move.damage;
-  defender.hp = Math.max(0, defender.hp - damage);
   const hitX = defender.x - defender.facing * 20;
   const hitY = defender.y - defender.height * 0.62;
+
+  // Parry: the defender pressed block just before the impact.
+  const parry = defender.blocking && defender.onGround
+    && defender.state !== 'hit' && defender.state !== 'dizzy' && defender.state !== 'ko'
+    && (game.frame - defender.blockPressedFrame) <= PARRY_WINDOW_FRAMES;
+  if (parry) {
+    spawnParrySparks(particles, hitX, hitY);
+    defender.parryFlash = 14;
+    defender.parryCount += 1;
+    gainSurge(defender, 30);
+    attacker.state = 'hit';
+    attacker.stateFrame = 0;
+    attacker.stunLen = 20;
+    attacker.attackKind = null;
+    attacker.attackHasHit = true;
+    attacker.vx = -attacker.facing * 2;
+    game.hitstop = 4;
+    game.shake = 4;
+    AudioSynth.playParry();
+    if (game.events) game.events.push({ name: 'parry' });
+    return 'parry';
+  }
+
+  const blocked = defender.blocking && defender.onGround && defender.state !== 'hit' && defender.state !== 'dizzy' && defender.state !== 'ko';
+  let damage = blocked ? 1 : Math.round(move.damage * attacker.def.damageMul);
+  if (move.antiAir && !defender.onGround) damage += 4;
+  defender.hp = Math.max(0, defender.hp - damage);
+
   if (blocked) {
     spawnBlockSparks(particles, hitX, hitY);
     defender.state = 'blockstun';
     defender.stateFrame = 0;
+    defender.stunLen = move.blockstun;
     defender.vx = attacker.facing * 2.2;
     AudioSynth.playBlock();
-  } else {
-    spawnHitSparks(particles, hitX, hitY, attacker.def.secondary, move.kind === 'special' ? 22 : 14, move.kind === 'kick' ? 1.3 : 1);
-    defender.state = 'hit';
-    defender.stateFrame = 0;
-    defender.hitFlash = 6;
-    defender.vx = attacker.facing * move.knockback;
-    if (!defender.onGround) defender.vy = -3;
-    game.hitstop = move.kind === 'jab' ? 3 : 5;
-    game.shake = move.kind === 'special' ? 9 : move.kind === 'kick' ? 6 : 3;
-    AudioSynth.playHit(move.kind !== 'jab');
+    return 'blocked';
   }
-  return blocked;
+
+  // A clean hit: sparks, stun, knockback, Surge for both sides, combo count.
+  spawnHitSparks(particles, hitX, hitY, attacker.def.secondary, move.kind === 'special' || move.kind === 'surge' ? 22 : 14, move.kind === 'kick' ? 1.3 : 1);
+  defender.state = 'hit';
+  defender.stateFrame = 0;
+  defender.stunLen = move.hitstun;
+  defender.hitFlash = 6;
+  defender.vx = attacker.facing * move.knockback;
+  if (!defender.onGround) defender.vy = -3;
+  if (move.antiAir && !defender.onGround) defender.vy = -8;
+  gainSurge(attacker, 7);
+  gainSurge(defender, 4);
+  game.hitstop = move.kind === 'jab' ? 3 : 5;
+  game.shake = move.kind === 'surge' ? 10 : move.kind === 'special' ? 9 : move.kind === 'kick' ? 6 : 3;
+  AudioSynth.playHit(move.kind !== 'jab');
+
+  // Combo tracking on the attacker.
+  if (game.frame - attacker.lastHitFrame < 90) attacker.combo += 1;
+  else attacker.combo = 1;
+  attacker.lastHitFrame = game.frame;
+  attacker.comboAnnounced = attacker.combo < 4 ? false : attacker.comboAnnounced;
+  if (attacker.combo >= 4 && !attacker.comboAnnounced) {
+    attacker.comboAnnounced = true;
+    if (game.events) game.events.push({ name: 'combo4' });
+  }
+
+  // Dizzy: too many hits too fast.
+  if (game.frame - defender.stunWindow > DIZZY_WINDOW_FRAMES) {
+    defender.stunHits = 1;
+    defender.stunWindow = game.frame;
+  } else {
+    defender.stunHits += 1;
+  }
+  if (defender.stunHits >= DIZZY_HITS) {
+    defender.stunHits = 0;
+    defender.state = 'dizzy';
+    defender.stateFrame = 0;
+    defender.stunLen = DIZZY_FRAMES;
+    AudioSynth.playDizzy();
+  }
+
+  if (game.events) {
+    if (!game.firstBloodDone) {
+      game.firstBloodDone = true;
+      game.events.push({ name: 'firstBlood' });
+    }
+    if (move.kind === 'airKick') game.events.push({ name: 'dive' });
+    if (move.kind === 'sweep') {
+      attacker.sweepHits += 1;
+      game.events.push({ name: 'sweep' });
+    }
+    if (move.antiAir && !defender.onGround) game.events.push({ name: 'antiAir' });
+  }
+  return 'hit';
+}
+
+// A clash: both fighters are mid-melee-attack and their hitboxes overlap on
+// the same tick. Both attacks end, both are pushed apart, both gain Surge.
+// The foe's window opens one frame early: the first fighter steps first each
+// tick, so without the grace frame its hit would land before the foe's
+// attack becomes active, and two attacks pressed on the same frame would
+// never clash.
+function tryClash(fighter, foe, particles, game) {
+  if (!isMeleeKind(fighter.attackKind) || !isMeleeKind(foe.attackKind)) return false;
+  if (!isMoveActive(fighter)) return false;
+  const foeMove = MOVE_DEFS[foe.attackKind];
+  if (!foeMove || foe.state !== 'attack') return false;
+  if (foe.stateFrame < foeMove.startup - 1 || foe.stateFrame >= foeMove.startup + foeMove.active) return false;
+  const box = attackHitbox(fighter);
+  const foeBox = attackHitbox(foe);
+  if (!box || !foeBox || !boxesOverlap(box, foeBox)) return false;
+  const midX = (fighter.x + foe.x) / 2;
+  const midY = fighter.y - fighter.height * 0.6;
+  spawnClashSparks(particles, midX, midY);
+  for (const f of [fighter, foe]) {
+    f.attackHasHit = true;
+    f.attackKind = null;
+    f.state = 'idle';
+    f.stateFrame = 0;
+    f.vx = -f.facing * 5;
+    f.clashCount += 1;
+    gainSurge(f, 20);
+  }
+  game.hitstop = 6;
+  game.shake = 6;
+  AudioSynth.playClash();
+  if (game.events) game.events.push({ name: 'clash' });
+  return true;
 }
 
 // One combat tick for a single fighter: movement, jumping, attacks, blocking.
 function stepFighter(fighter, foe, input, projectiles, particles, game) {
   fighter.stateFrame += 1;
   if (fighter.hitFlash > 0) fighter.hitFlash -= 1;
+  if (fighter.parryFlash > 0) fighter.parryFlash -= 1;
   if (fighter.specialCooldown > 0) fighter.specialCooldown -= 1;
+
+  // Track the frame block was pressed: the parry window keys off it.
+  if (input.block && !fighter.prevBlock) fighter.blockPressedFrame = game.frame;
+  fighter.prevBlock = input.block;
 
   // Face the opponent while standing.
   if (fighter.state !== 'ko') {
@@ -154,9 +312,9 @@ function stepFighter(fighter, foe, input, projectiles, particles, game) {
     return;
   }
 
-  if (fighter.state === 'hit' || fighter.state === 'blockstun') {
+  if (fighter.state === 'hit' || fighter.state === 'blockstun' || fighter.state === 'dizzy') {
     const move = fighter.attackKind ? MOVE_DEFS[fighter.attackKind] : null;
-    const stun = fighter.state === 'hit' ? (move ? move.hitstun : 12) : 8;
+    const stun = fighter.stunLen > 0 ? fighter.stunLen : (fighter.state === 'dizzy' ? DIZZY_FRAMES : (move ? move.hitstun : 12));
     fighter.x += fighter.vx;
     fighter.vx *= 0.82;
     if (!fighter.onGround) {
@@ -171,6 +329,7 @@ function stepFighter(fighter, foe, input, projectiles, particles, game) {
     if (fighter.stateFrame >= stun) {
       fighter.state = 'idle';
       fighter.stateFrame = 0;
+      fighter.stunLen = 0;
       fighter.vx = 0;
     }
     fighter.x = Math.max(ARENA_LEFT, Math.min(ARENA_RIGHT, fighter.x));
@@ -181,7 +340,7 @@ function stepFighter(fighter, foe, input, projectiles, particles, game) {
     const move = MOVE_DEFS[fighter.attackKind];
     const total = move.startup + move.active + move.recovery;
     // Fire the projectile at the end of the special's startup.
-    if (fighter.attackKind === 'special' && fighter.stateFrame === move.startup && !fighter.attackHasHit) {
+    if ((fighter.attackKind === 'special' || fighter.attackKind === 'surge') && fighter.stateFrame === move.startup && !fighter.attackHasHit) {
       fighter.attackHasHit = true;
       projectiles.push({
         x: fighter.x + fighter.facing * 52,
@@ -189,6 +348,7 @@ function stepFighter(fighter, foe, input, projectiles, particles, game) {
         vx: fighter.facing * move.projectileSpeed,
         owner: fighter,
         def: fighter.def,
+        moveKind: fighter.attackKind,
         damage: move.damage,
         size: move.projectileSize,
         life: 200,
@@ -196,14 +356,17 @@ function stepFighter(fighter, foe, input, projectiles, particles, game) {
       AudioSynth.playSpecial();
     }
     // Melee hit lands once, during the active frames.
-    if (fighter.attackKind !== 'special' && !fighter.attackHasHit && fighter.stateFrame >= move.startup && fighter.stateFrame < move.startup + move.active) {
-      const box = attackHitbox(fighter);
-      if (box && boxesOverlap(box, fighterBodyBox(foe)) && foe.state !== 'ko') {
-        fighter.attackHasHit = true;
-        applyHit(fighter, foe, move, particles, game);
+    if (isMeleeKind(fighter.attackKind) && !fighter.attackHasHit && isMoveActive(fighter)) {
+      if (foe.state !== 'ko' && tryClash(fighter, foe, particles, game)) {
+        // Clash resolved both fighters; nothing more to do this tick.
+      } else {
+        const box = attackHitbox(fighter);
+        if (box && boxesOverlap(box, fighterBodyBox(foe)) && foe.state !== 'ko') {
+          fighter.attackHasHit = true;
+          applyHit(fighter, foe, move, particles, game);
+        }
       }
     }
-    // Air kick keeps falling; it may land after its active window ends.
     if (fighter.stateFrame >= total) {
       fighter.state = fighter.onGround ? 'idle' : 'jump';
       fighter.stateFrame = 0;
@@ -253,10 +416,13 @@ function stepFighter(fighter, foe, input, projectiles, particles, game) {
     fighter.stateFrame = 0;
     AudioSynth.playJump();
   }
-  if (input.jab && fighter.onGround) startAttack(fighter, 'jab', projectiles, particles);
-  else if (input.kick && fighter.onGround) startAttack(fighter, 'kick', projectiles, particles);
-  else if (input.special && fighter.onGround && fighter.specialCooldown <= 0) startAttack(fighter, 'special', projectiles, particles);
-  else if (input.kick && !fighter.onGround) startAttack(fighter, 'airKick', projectiles, particles);
+  if (input.jab && fighter.onGround) startAttack(fighter, 'jab', projectiles, particles, game);
+  else if (input.kick && fighter.onGround) startAttack(fighter, 'kick', projectiles, particles, game);
+  else if (input.sweep && fighter.onGround) startAttack(fighter, 'sweep', projectiles, particles, game);
+  else if (input.uppercut && fighter.onGround) startAttack(fighter, 'uppercut', projectiles, particles, game);
+  else if (input.special && fighter.onGround && fighter.specialCooldown <= 0) {
+    startAttack(fighter, fighter.surge >= SURGE_MAX ? 'surge' : 'special', projectiles, particles, game);
+  } else if (input.kick && !fighter.onGround) startAttack(fighter, 'airKick', projectiles, particles, game);
 
   // Gravity and landing.
   if (!fighter.onGround) {
@@ -291,7 +457,7 @@ function stepProjectiles(projectiles, fighters, particles, game) {
       { x: p.x - p.size, y: p.y - p.size, w: p.size * 2, h: p.size * 2 },
       fighterBodyBox(foe),
     )) {
-      applyHit(p.owner, foe, MOVE_DEFS.special, particles, game);
+      applyHit(p.owner, foe, MOVE_DEFS[p.moveKind || 'special'], particles, game);
       spawnHitSparks(particles, p.x, p.y, p.def.projectile, 16, 1.2);
       projectiles.splice(i, 1);
       continue;
