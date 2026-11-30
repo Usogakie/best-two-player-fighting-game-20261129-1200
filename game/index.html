@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ember Clash — Duel at the Twilight Shrine</title>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #160a20;
+    height: 100%;
+    overflow: hidden;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  #wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    height: 100vh;
+    background: radial-gradient(ellipse at 50% 30%, #2a1638 0%, #160a20 70%);
+  }
+  canvas {
+    width: min(1280px, 100vw);
+    height: auto;
+    max-height: calc(100vh - 44px);
+    aspect-ratio: 16 / 9;
+    background: #1b1035;
+    box-shadow: 0 0 60px rgba(255, 122, 26, 0.25), 0 0 0 3px #3a1f4d;
+    image-rendering: auto;
+  }
+  #bar {
+    display: flex;
+    gap: 24px;
+    align-items: center;
+    height: 44px;
+    color: #d8c8e8;
+    font-size: 13px;
+  }
+  #bar b { color: #ffd94d; }
+  #mute-note { color: #9a86ad; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="game" width="1280" height="720"></canvas>
+  <div id="bar">
+    <span><b>EMBER CLASH</b> — Duel at the Twilight Shrine</span>
+    <span>P1 Kira: A/D W/S F G H</span>
+    <span>P2 Rann: Arrows , . /</span>
+    <span id="mute-note">Sound: ON (M)</span>
+  </div>
+</div>
+<script src="src/rng.js"></script>
+<script src="src/fighters.js"></script>
+<script src="src/audio.js"></script>
+<script src="src/input.js"></script>
+<script src="src/combat.js"></script>
+<script src="src/render.js"></script>
+<script src="src/main.js"></script>
+</body>
+</html>
